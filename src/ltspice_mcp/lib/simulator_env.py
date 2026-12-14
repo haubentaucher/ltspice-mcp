@@ -10,6 +10,7 @@ inherit it, and none of them is a simulator.
 
 from __future__ import annotations
 
+import glob
 import logging
 import os
 import subprocess
@@ -43,9 +44,32 @@ def _host_removes() -> bool:
     return sys.platform != "win32" and not wsl.is_wsl()
 
 
+def _wine_linux_display_defaults(env: dict[str, str]) -> None:
+    """Give a Wine-launched simulator a display when the server itself has none.
+
+    An MCP server started by a desktop app server often runs without ``DISPLAY``
+    and ``XDG_RUNTIME_DIR``. Wine then loads no display driver ("no driver could
+    be loaded") and LTspice exits without writing a log or raw file. When the
+    variables are missing, default ``DISPLAY`` to an existing X socket and
+    ``XDG_RUNTIME_DIR`` to the invoking user's runtime directory.
+    """
+    if not env.get("DISPLAY"):
+        sockets = sorted(glob.glob("/tmp/.X11-unix/X*"))
+        if sockets:
+            env["DISPLAY"] = ":" + sockets[0][len("/tmp/.X11-unix/X"):]
+    if not env.get("XDG_RUNTIME_DIR"):
+        candidate = f"/run/user/{os.getuid()}"
+        if os.path.isdir(candidate):
+            env["XDG_RUNTIME_DIR"] = candidate
+
+
 def simulator_environment(base: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment to start a simulator with: ``base`` (the server's own
     environment when None), copied, without the variables this host removes.
+
+    On Linux (non-WSL), where LTspice runs under Wine, ``DISPLAY`` and
+    ``XDG_RUNTIME_DIR`` are defaulted for Wine when missing, so a server started
+    without a display still runs.
 
     The result is a new dict a caller may extend; ``os.environ`` is never
     changed.
@@ -54,7 +78,9 @@ def simulator_environment(base: Mapping[str, str] | None = None) -> dict[str, st
     if not _host_removes():
         return dict(source)
     removed = {name.upper() for name in REMOVED_VARIABLES}
-    return {name: value for name, value in source.items() if name.upper() not in removed}
+    env = {name: value for name, value in source.items() if name.upper() not in removed}
+    _wine_linux_display_defaults(env)
+    return env
 
 
 def run_simulator(
