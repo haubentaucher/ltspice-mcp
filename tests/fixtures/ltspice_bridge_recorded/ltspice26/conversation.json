@@ -1,0 +1,922 @@
+[
+ {
+  "note": "no LTspice is running",
+  "call": "status",
+  "arguments": {},
+  "reply": {
+   "current": {
+    "backendPid": 0,
+    "committed": false,
+    "state": "background"
+   },
+   "instances": []
+  }
+ },
+ {
+  "note": "attach to a process that is not LTspice",
+  "call": "attach",
+  "arguments": {
+   "pid": 999999
+  },
+  "error": "no live LTspice instance with that pid"
+ },
+ {
+  "note": "a request that needs LTspice, with none running",
+  "call": "list_open_designs",
+  "arguments": {},
+  "error": "Could not start or attach an LTspice instance. Open an LTspice window, or use start_headless/attach."
+ },
+ {
+  "note": "an LTspice started with no document is offered to the bridge as a window",
+  "observed": true
+ },
+ {
+  "note": "it has no document open and none in front",
+  "observed": [
+   [],
+   null
+  ]
+ },
+ {
+  "note": "an LTspice that was ended leaves its file behind, and is not listed",
+  "observed": true
+ },
+ {
+  "note": "an ended LTspice whose process id another program has",
+  "call": "status",
+  "arguments": {},
+  "reply": {
+   "current": {
+    "backendPid": 0,
+    "committed": false,
+    "state": "background"
+   },
+   "instances": [
+    {
+     "mode": "gui",
+     "pid": 1000,
+     "port": 50000,
+     "version": "26.1.1"
+    }
+   ]
+  }
+ },
+ {
+  "note": "attach to it",
+  "call": "attach",
+  "arguments": {
+   "pid": 1000
+  },
+  "error": "{\n  \"attachedPid\": 0,\n  \"ok\": false,\n  \"port\": 0\n}"
+ },
+ {
+  "note": "after that attach",
+  "call": "status",
+  "arguments": {},
+  "reply": {
+   "current": {
+    "backendPid": 0,
+    "committed": false,
+    "state": "detached"
+   },
+   "instances": [
+    {
+     "mode": "gui",
+     "pid": 1000,
+     "port": 50000,
+     "version": "26.1.1"
+    }
+   ]
+  }
+ },
+ {
+  "note": "an LTspice running a deck in batch mode",
+  "call": "status",
+  "arguments": {},
+  "reply": {
+   "current": {
+    "backendPid": 0,
+    "committed": false,
+    "state": "background"
+   },
+   "instances": []
+  }
+ },
+ {
+  "note": "asked until the run ended, the bridge never listed it, and it left no file for the bridge",
+  "observed": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "note": "one window is open",
+  "call": "status",
+  "arguments": {},
+  "reply": {
+   "current": {
+    "backendPid": 1000,
+    "committed": false,
+    "state": "gui-attached"
+   },
+   "instances": [
+    {
+     "mode": "gui",
+     "pid": 1000,
+     "port": 50000,
+     "version": "26.1.1"
+    }
+   ]
+  }
+ },
+ {
+  "note": "attach to the window",
+  "call": "attach",
+  "arguments": {
+   "pid": 1000
+  },
+  "reply": {
+   "attachedPid": 1000,
+   "ok": true,
+   "port": 50000
+  }
+ },
+ {
+  "note": "attached",
+  "call": "status",
+  "arguments": {},
+  "reply": {
+   "current": {
+    "backendPid": 1000,
+    "committed": false,
+    "state": "gui-attached"
+   },
+   "instances": [
+    {
+     "mode": "gui",
+     "pid": 1000,
+     "port": 50000,
+     "version": "26.1.1"
+    }
+   ]
+  }
+ },
+ {
+  "note": "open another sheet",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\older_version.asc"
+  },
+  "reply": {
+   "already_open": "false",
+   "path": "C:\\recording\\older_version.asc",
+   "status": "ok",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "open another sheet",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\symbol_attributes.asc"
+  },
+  "reply": {
+   "already_open": "false",
+   "path": "C:\\recording\\symbol_attributes.asc",
+   "status": "ok",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "open another sheet",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\text_off_grid.asc"
+  },
+  "reply": {
+   "already_open": "false",
+   "path": "C:\\recording\\text_off_grid.asc",
+   "status": "ok",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "every sheet is open",
+  "call": "list_open_designs",
+  "arguments": {},
+  "reply": {
+   "paths": "C:\\recording\\micro_sign.asc\nC:\\recording\\older_version.asc\nC:\\recording\\symbol_attributes.asc\nC:\\recording\\text_off_grid.asc"
+  }
+ },
+ {
+  "note": "the document in front",
+  "call": "get_active_design_path",
+  "arguments": {},
+  "reply": {
+   "path": "C:\\recording\\text_off_grid.asc",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "open a sheet that is already open",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\micro_sign.asc"
+  },
+  "reply": {
+   "already_open": "true",
+   "path": "C:\\recording\\micro_sign.asc",
+   "status": "ok",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "put it in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\micro_sign.asc"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "the document in front now",
+  "call": "get_active_design_path",
+  "arguments": {},
+  "reply": {
+   "path": "C:\\recording\\micro_sign.asc",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "open a sheet that is not there",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\absent.asc"
+  },
+  "error": "file not found"
+ },
+ {
+  "note": "the window's copy",
+  "call": "get_design_content",
+  "arguments": {
+   "path": "C:\\recording\\micro_sign.asc"
+  },
+  "reply": {
+   "path": "C:\\recording\\micro_sign.asc",
+   "text": "<25 lines>"
+  }
+ },
+ {
+  "note": "the window's copy",
+  "call": "get_design_content",
+  "arguments": {
+   "path": "C:\\recording\\older_version.asc"
+  },
+  "reply": {
+   "path": "C:\\recording\\older_version.asc",
+   "text": "<24 lines>"
+  }
+ },
+ {
+  "note": "the window's copy",
+  "call": "get_design_content",
+  "arguments": {
+   "path": "C:\\recording\\symbol_attributes.asc"
+  },
+  "reply": {
+   "path": "C:\\recording\\symbol_attributes.asc",
+   "text": "<27 lines>"
+  }
+ },
+ {
+  "note": "the window's copy",
+  "call": "get_design_content",
+  "arguments": {
+   "path": "C:\\recording\\text_off_grid.asc"
+  },
+  "reply": {
+   "path": "C:\\recording\\text_off_grid.asc",
+   "text": "<26 lines>"
+  }
+ },
+ {
+  "note": "replace a sheet with the text it already holds",
+  "call": "set_design_content",
+  "arguments": {
+   "path": "C:\\recording\\older_version.asc",
+   "text": "Version 4.1\nSHEET 1 880 680\nWIRE 32 128 -48 128\nWIRE 208 128 112 128\nWIRE 240 128 208 128\nWIRE -48 144 -48 128\nWIRE 240 144 240 128\nWIRE 240 256 240 208\nWIRE -48 272 -48 224\nFLAG 240 256 0\nFLAG -48 272 0\nFLAG 208 128 out\nSYMBOL voltage -48 128 R0\nSYMATTR InstName V1\nSYMATTR Value 5\nSYMBOL res 128 112 R90\nWINDOW 0 0 56 VBottom 2\nWINDOW 3 32 56 VTop 2\nSYMATTR InstName R1\nSYMATTR Value 1k\nSYMBOL cap 224 144 R0\nSYMATTR InstName C1\nSYMATTR Value 100n\nTEXT -64 320 Left 2 !.tran 1m\n"
+  },
+  "reply": {
+   "status": "ok",
+   "unchanged": "true"
+  }
+ },
+ {
+  "note": "replace a sheet with a changed one",
+  "call": "set_design_content",
+  "arguments": {
+   "path": "C:\\recording\\older_version.asc",
+   "text": "Version 4.1\nSHEET 1 880 680\nWIRE 32 128 -48 128\nWIRE 208 128 112 128\nWIRE 240 128 208 128\nWIRE -48 144 -48 128\nWIRE 240 144 240 128\nWIRE 240 256 240 208\nWIRE -48 272 -48 224\nFLAG 240 256 0\nFLAG -48 272 0\nFLAG 208 128 out\nSYMBOL voltage -48 128 R0\nSYMATTR InstName V1\nSYMATTR Value 5\nSYMBOL res 128 112 R90\nWINDOW 0 0 56 VBottom 2\nWINDOW 3 32 56 VTop 2\nSYMATTR InstName R1\nSYMATTR Value 2k\nSYMBOL cap 224 144 R0\nSYMATTR InstName C1\nSYMATTR Value 100n\nTEXT -64 320 Left 2 !.tran 1m\n"
+  },
+  "reply": {
+   "message": "",
+   "status": "ok",
+   "unchanged": "false"
+  }
+ },
+ {
+  "note": "the window then reads back exactly what it was given",
+  "observed": true
+ },
+ {
+  "note": "the file is as it was",
+  "observed": true
+ },
+ {
+  "note": "after the file is rewritten the window still holds its own copy",
+  "observed": true
+ },
+ {
+  "note": "a file no window has open",
+  "call": "get_design_content",
+  "arguments": {
+   "path": "C:\\recording\\not_open.asc"
+  },
+  "error": "document not found"
+ },
+ {
+  "note": "replace a file no window has open",
+  "call": "set_design_content",
+  "arguments": {
+   "path": "C:\\recording\\not_open.asc",
+   "text": "Version 4.1\nSHEET 1 880 680\nWIRE 32 128 -48 128\nWIRE 208 128 112 128\nWIRE 240 128 208 128\nWIRE -48 144 -48 128\nWIRE 240 144 240 128\nWIRE 240 256 240 208\nWIRE -48 272 -48 224\nFLAG 240 256 0\nFLAG -48 272 0\nFLAG 208 128 out\nSYMBOL voltage -48 128 R0\nSYMATTR InstName V1\nSYMATTR Value 5\nSYMBOL res 128 112 R90\nWINDOW 0 0 56 VBottom 2\nWINDOW 3 32 56 VTop 2\nSYMATTR InstName R1\nSYMATTR Value 1k\nSYMBOL cap 224 144 R0\nSYMATTR InstName C1\nSYMATTR Value 100n\nTEXT -64 320 Left 2 !.tran 1m\n"
+  },
+  "error": "document not found"
+ },
+ {
+  "note": "run the sheet in the window",
+  "call": "start_simulation",
+  "arguments": {
+   "path": "C:\\recording\\older_version.asc"
+  },
+  "reply": {
+   "message": "",
+   "path": "C:\\recording\\older_version.asc",
+   "result": "true"
+  }
+ },
+ {
+  "note": "a run in the window is of the window's copy and not of the file",
+  "observed": "2k"
+ },
+ {
+  "note": "the run did not write the sheet",
+  "observed": true
+ },
+ {
+  "note": "what the run left beside the sheet",
+  "observed": [
+   ".asc",
+   ".log",
+   ".net",
+   ".op.raw",
+   ".raw"
+  ]
+ },
+ {
+  "note": "open a results file",
+  "call": "get_raw_info",
+  "arguments": {
+   "path": "C:\\recording\\older_version.raw"
+  },
+  "reply": {
+   "path": "C:\\recording\\older_version.raw"
+  }
+ },
+ {
+  "note": "put it in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\older_version.raw"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "the results file is then the one LTspice has in front",
+  "observed": true
+ },
+ {
+  "note": "a results file that is not there",
+  "call": "get_raw_info",
+  "arguments": {
+   "path": "C:\\recording\\absent.raw"
+  },
+  "error": "file not found"
+ },
+ {
+  "note": "the frame has a pane titled for an open sheet, and none for results it has not opened",
+  "observed": [
+   true,
+   false
+  ]
+ },
+ {
+  "note": "put the open sheet in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\micro_sign.asc"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "results put beside a sheet that was already open are not opened by its command",
+  "observed": true
+ },
+ {
+  "note": "open a sheet that has results beside it",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\placed.asc"
+  },
+  "reply": {
+   "already_open": "false",
+   "path": "C:\\recording\\placed.asc",
+   "status": "ok",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "put it in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\placed.asc"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "results beside a sheet when it is opened are opened by its command",
+  "observed": true
+ },
+ {
+  "note": "it asks nothing on the way",
+  "observed": true
+ },
+ {
+  "note": "put the sheet in front again",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\placed.asc"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "with those results open the same command asks which traces to show",
+  "observed": "Select Visible Waveforms"
+ },
+ {
+  "note": "put the results in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\placed.raw"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "a results pane goes on holding what it read when its file is replaced",
+  "observed": true
+ },
+ {
+  "note": "a results pane told to close is closed, and LTspice asks nothing",
+  "observed": true
+ },
+ {
+  "note": "the sheet it was opened from stays open",
+  "observed": true
+ },
+ {
+  "note": "put the sheet in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\placed.asc"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "put the results in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\placed.raw"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "the precision of the results the pane held, and of those it holds once opened again",
+  "observed": [
+   "single",
+   "double"
+  ]
+ },
+ {
+  "note": "with a trace added by hand it closes the same, and saves no plot settings",
+  "observed": [
+   true,
+   true,
+   false
+  ]
+ },
+ {
+  "note": "put a sheet in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\micro_sign.asc"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "put results that are not open in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\runs\\one\\run.raw"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "the results in front, with a sheet in front",
+  "call": "get_raw_info",
+  "arguments": {},
+  "reply": {
+   "path": "C:\\recording\\older_version.raw"
+  }
+ },
+ {
+  "note": "open results on their own",
+  "call": "get_raw_info",
+  "arguments": {
+   "path": "C:\\recording\\runs\\one\\run.raw"
+  },
+  "reply": {
+   "path": "C:\\recording\\runs\\one\\run.raw"
+  }
+ },
+ {
+  "note": "put them in front",
+  "call": "bring_to_front",
+  "arguments": {
+   "path": "C:\\recording\\runs\\one\\run.raw"
+  },
+  "reply": {
+   "status": "ok"
+  }
+ },
+ {
+  "note": "the results in front",
+  "call": "get_raw_info",
+  "arguments": {},
+  "reply": {
+   "path": "C:\\recording\\runs\\one\\run.raw"
+  }
+ },
+ {
+  "note": "results opened on their own draw the traces the plot settings beside them name",
+  "observed": [
+   [
+    "I(R1)"
+   ]
+  ]
+ },
+ {
+  "note": "asked for again while open, they draw what they drew",
+  "observed": [
+   [
+    "I(R1)"
+   ]
+  ]
+ },
+ {
+  "note": "closed, they are not in front any more",
+  "observed": true
+ },
+ {
+  "note": "closed and opened again, they draw what the settings name now",
+  "observed": [
+   [
+    "V(out)"
+   ]
+  ]
+ },
+ {
+  "note": "the results put in front, of two of one name",
+  "observed": [
+   "one",
+   "other",
+   "one"
+  ]
+ },
+ {
+  "note": "of two results panes of one title, the first found is the one in front",
+  "observed": true
+ },
+ {
+  "note": "with that one closed, the results left open are the other run's",
+  "observed": "other"
+ },
+ {
+  "note": "open a sheet with no results beside it",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\closing.asc"
+  },
+  "reply": {
+   "already_open": "false",
+   "path": "C:\\recording\\closing.asc",
+   "status": "ok",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "the frame takes input while LTspice asks nothing",
+  "observed": true
+ },
+ {
+  "note": "a sheet nobody changed, told to close, is closed, and LTspice asks nothing",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "opened again, it opens the results put beside it while it was open",
+  "observed": true
+ },
+ {
+  "note": "the plot opened from a sheet closes with it",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "hand the window a changed sheet",
+  "call": "set_design_content",
+  "arguments": {
+   "path": "C:\\recording\\closing.asc",
+   "text": "Version 4.1\nSHEET 1 880 680\nWIRE 32 128 -48 128\nWIRE 208 128 112 128\nWIRE 240 128 208 128\nWIRE -48 144 -48 128\nWIRE 240 144 240 128\nWIRE 240 256 240 208\nWIRE -48 272 -48 224\nFLAG 240 256 0\nFLAG -48 272 0\nFLAG 208 128 out\nSYMBOL voltage -48 128 R0\nSYMATTR InstName V1\nSYMATTR Value 5\nSYMBOL res 128 112 R90\nWINDOW 0 0 56 VBottom 2\nWINDOW 3 32 56 VTop 2\nSYMATTR InstName R1\nSYMATTR Value 2k\nSYMBOL cap 224 144 R0\nSYMATTR InstName C1\nSYMATTR Value 100n\nTEXT -64 320 Left 2 !.tran 1m\n"
+  },
+  "reply": {
+   "message": "",
+   "status": "ok",
+   "unchanged": "false"
+  }
+ },
+ {
+  "note": "hand it back what it held",
+  "call": "set_design_content",
+  "arguments": {
+   "path": "C:\\recording\\closing.asc",
+   "text": "Version 4.1\nSHEET 1 880 680\nWIRE 32 128 -48 128\nWIRE 208 128 112 128\nWIRE 240 128 208 128\nWIRE -48 144 -48 128\nWIRE 240 144 240 128\nWIRE 240 256 240 208\nWIRE -48 272 -48 224\nFLAG 240 256 0\nFLAG -48 272 0\nFLAG 208 128 out\nSYMBOL voltage -48 128 R0\nSYMATTR InstName V1\nSYMATTR Value 5\nSYMBOL res 128 112 R90\nWINDOW 0 0 56 VBottom 2\nWINDOW 3 32 56 VTop 2\nSYMATTR InstName R1\nSYMATTR Value 1k\nSYMBOL cap 224 144 R0\nSYMATTR InstName C1\nSYMATTR Value 100n\nTEXT -64 320 Left 2 !.tran 1m\n"
+  },
+  "reply": {
+   "message": "",
+   "status": "ok",
+   "unchanged": "false"
+  }
+ },
+ {
+  "note": "it then reads as its file does",
+  "observed": true
+ },
+ {
+  "note": "a sheet the window was handed is asked about before it closes, in these words",
+  "observed": [
+   [
+    "&Yes",
+    "&No",
+    "Cancel",
+    "Save changes to C:\\recording\\closing.asc?"
+   ]
+  ]
+ },
+ {
+  "note": "the document the question names is the sheet",
+  "observed": true
+ },
+ {
+  "note": "the frame takes input while LTspice asks that",
+  "observed": false
+ },
+ {
+  "note": "the window's copy, while LTspice asks",
+  "call": "get_design_content",
+  "arguments": {
+   "path": "C:\\recording\\closing.asc"
+  },
+  "reply": {
+   "path": "C:\\recording\\closing.asc",
+   "text": "<24 lines>"
+  }
+ },
+ {
+  "note": "answered Cancel, the sheet stays open, holds what it held, and the frame takes input",
+  "observed": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "note": "answered No, the sheet closes and its file is as it was",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "of two sheets of one title, the first pane found is the one in front",
+  "observed": true
+ },
+ {
+  "note": "Visible Traces is enabled for a sheet with no results, one with results put beside it after it was opened, one with results beside it when it was opened, and that one with its plot open",
+  "observed": [
+   false,
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "note": "a plot opened by its sheet's Visible Traces plots what a click on the sheet lands on",
+  "observed": true
+ },
+ {
+  "note": "a plot of results opened by their own path does, for a sheet that knows of none",
+  "observed": false
+ },
+ {
+  "note": "asked about a sheet by its path, the bridge opens the results beside it",
+  "observed": [
+   "tie_late.raw",
+   "tie_known.raw"
+  ]
+ },
+ {
+  "note": "that plot does, for a sheet that knows of none and for one that knows of its results",
+  "observed": [
+   false,
+   false
+  ]
+ },
+ {
+  "note": "open a sheet to save",
+  "call": "open_design",
+  "arguments": {
+   "path": "C:\\recording\\saving.asc"
+  },
+  "reply": {
+   "already_open": "false",
+   "path": "C:\\recording\\saving.asc",
+   "status": "ok",
+   "type": "schematic"
+  }
+ },
+ {
+  "note": "hand the window a changed sheet to save",
+  "call": "set_design_content",
+  "arguments": {
+   "path": "C:\\recording\\saving.asc",
+   "text": "Version 4.1\nSHEET 1 880 680\nWIRE 32 128 -48 128\nWIRE 208 128 112 128\nWIRE 240 128 208 128\nWIRE -48 144 -48 128\nWIRE 240 144 240 128\nWIRE 240 256 240 208\nWIRE -48 272 -48 224\nFLAG 240 256 0\nFLAG -48 272 0\nFLAG 208 128 out\nSYMBOL voltage -48 128 R0\nSYMATTR InstName V1\nSYMATTR Value 5\nSYMBOL res 128 112 R90\nWINDOW 0 0 56 VBottom 2\nWINDOW 3 32 56 VTop 2\nSYMATTR InstName R1\nSYMATTR Value 4.7k\nSYMBOL cap 224 144 R0\nSYMATTR InstName C1\nSYMATTR Value 100n\nTEXT -64 320 Left 2 !.tran 1m\n"
+  },
+  "reply": {
+   "message": "",
+   "status": "ok",
+   "unchanged": "false"
+  }
+ },
+ {
+  "note": "Save writes the window's copy to the file, the first line as LTspice 26 writes it",
+  "observed": [
+   true,
+   "Version 4.1"
+  ]
+ },
+ {
+  "note": "Save asks nothing on the way",
+  "observed": true
+ },
+ {
+  "note": "saved, it closes without a question",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "Save of a write-protected sheet leaves the file as it was, takes no input and shows a box with these words",
+  "observed": [
+   true,
+   false,
+   [
+    "Trouble writing schematic \"C:\\recording\\locked.asc\"\n\nThe file is write protected."
+   ]
+  ]
+ },
+ {
+  "note": "Cancel closes that box, and the window still holds its copy",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "a sheet whose window copy differs from the file is asked about before it closes",
+  "observed": true
+ },
+ {
+  "note": "answered No, it closes and its file is as it was",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "opened again, the window holds the file",
+  "observed": true
+ },
+ {
+  "note": "a second LTspice started with a sheet the first has open is a window of its own, and both have the sheet open",
+  "observed": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "note": "each window holds the copy it was handed",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "Save in the second writes its copy to the file, and the first still holds its own",
+  "observed": [
+   true,
+   true
+  ]
+ },
+ {
+  "note": "attach to the first window again",
+  "call": "attach",
+  "arguments": {
+   "pid": 1000
+  },
+  "reply": {
+   "attachedPid": 1000,
+   "ok": true,
+   "port": 50000
+  }
+ },
+ {
+  "note": "the window has closed",
+  "call": "list_open_designs",
+  "arguments": {},
+  "error": "Could not start or attach an LTspice instance. Open an LTspice window, or use start_headless/attach."
+ },
+ {
+  "note": "the window has closed",
+  "call": "status",
+  "arguments": {},
+  "reply": {
+   "current": {
+    "backendPid": 0,
+    "committed": false,
+    "state": "detached"
+   },
+   "instances": []
+  }
+ },
+ {
+  "note": "no LTspice was started in its place",
+  "observed": true
+ }
+]

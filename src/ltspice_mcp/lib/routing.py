@@ -1,0 +1,380 @@
+"""Whether a proposed route may be drawn on a sheet.
+
+``judge`` takes a sheet as plain data, the view the sheet rules read and the
+nets LTspice makes of it, and a :class:`Route` someone proposes, and returns
+what its rules find: the findings that refuse the route, and the junctions the
+route would make on the way, onto what is already on its net, which LTspice
+joins and no rule faults. Whether a point is on the route's net is one
+question, asked alike of a pin, a wire's end and a label: the nets the route's
+ends are on, as LTspice makes them. Nothing here resolves an endpoint,
+chooses a path or writes a wire. The caller decides the route; this says what
+drawing it would do.
+
+``RULES`` lists the rules; a finding of any refuses the route. They are a
+registry of their own, apart from the rules of a whole sheet in
+``sheet_findings``: a route rule reads a proposal, and a sheet has none.
+
+The rules are not all independent. Three of them, a route running over a wire,
+an end's leg running along the wire it ends on, and a route touching wiring of
+another net, hand on which wires have already refused the route, so that one
+wire is not complained of twice; they are made in that order as one stage.
+
+Nothing here reads a file or a symbol, and nothing depends on the event loop.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Container, Mapping, Sequence
+from dataclasses import dataclass, field
+
+from ltspice_mcp.lib.connectivity import NamedNets, point_on_segment
+from ltspice_mcp.lib.sheet_findings import Finding, SheetView
+
+Point = tuple[int, int]
+Wire = tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class RouteRule:
+    """One thing that refuses a proposed route: with a finding of it, the
+    route is not drawn."""
+
+    rule_id: str
+    summary: str
+
+
+_RULES = (
+    RouteRule(
+        "route_diagonal",
+        "A segment of the route that is neither horizontal nor vertical.",
+    ),
+    RouteRule(
+        "route_through_pin",
+        "The route passes over a pin that is not on its net, and would connect it.",
+    ),
+    RouteRule(
+        "route_over_wire",
+        "The route runs along an existing wire, and would join it along that stretch.",
+    ),
+    RouteRule(
+        "route_along_its_end",
+        "An end on a wire's interior whose leg runs along that wire.",
+    ),
+    RouteRule(
+        "route_touches_net",
+        "The route touches wiring or a label of a net it does not end on, and would merge it.",
+    ),
+)
+
+#: Every rule made of a proposed route, in the order ``judge`` makes them.
+RULES: Mapping[str, RouteRule] = {rule.rule_id: rule for rule in _RULES}
+
+
+@dataclass(frozen=True)
+class Route:
+    """A route someone proposes.
+
+    ``points`` are its corners from one end to the other, repeats removed, and
+    ``segments`` the wires between them. ``ends`` are its two end points, each
+    on the nets of what is there before the route is drawn: a pin, a label or
+    a wire through it. ``end_names`` are the ends as they were asked for, for
+    wording, and ``ends_by_coordinate`` says which were given as a coordinate
+    rather than as a pin or a net.
+    """
+
+    points: tuple[Point, ...]
+    segments: tuple[Wire, ...]
+    ends: tuple[Point, Point]
+    end_names: tuple[str, str]
+    ends_by_coordinate: tuple[bool, bool]
+
+
+@dataclass
+class Judgement:
+    """What the rules find of a route.
+
+    ``refusals`` are the findings of rules that block it; with any, the route
+    is not to be drawn. ``junctions`` are the points other than its two ends
+    where the route joins wiring already on its net (a pin passed over, a
+    wire's end, a waypoint on a wire, a label), and each end that lands on a
+    wire's interior: what drawing it does, which LTspice joins, and no fault.
+    """
+
+    refusals: list[Finding] = field(default_factory=list)
+    junctions: list[dict[str, object]] = field(default_factory=list)
+
+
+def wires_through(coord: Point, segments: Sequence[Wire]) -> list[Wire]:
+    """The segments ``coord`` lies on, ends included, in the order given.
+
+    A point on a wire's interior touches that wire the way its end would: LTspice
+    joins anything placed there (see ``lib/connectivity.py``). More than one
+    segment comes back where wires meet, overlap or cross.
+    """
+    return [seg for seg in segments if point_on_segment(coord, seg[:2], seg[2:])]
+
+
+def segment_text(seg: Wire) -> str:
+    """A wire as a message names it: ``(x1,y1)->(x2,y2)``."""
+    return f"({seg[0]},{seg[1]})->({seg[2]},{seg[3]})"
+
+
+def segment_json(seg: Wire) -> dict[str, dict[str, int]]:
+    """A wire as a response carries it: ``{from: {x, y}, to: {x, y}}``."""
+    return {"from": {"x": seg[0], "y": seg[1]}, "to": {"x": seg[2], "y": seg[3]}}
+
+
+def collinear_overlap(a: Wire, b: Wire) -> bool:
+    """True iff two orthogonal segments lie on one line and share a stretch of it."""
+    if a[0] == a[2] == b[0] == b[2]:
+        lo, hi = max(min(a[1], a[3]), min(b[1], b[3])), min(max(a[1], a[3]), max(b[1], b[3]))
+        return hi > lo
+    if a[1] == a[3] == b[1] == b[3]:
+        lo, hi = max(min(a[0], a[2]), min(b[0], b[2])), min(max(a[0], a[2]), max(b[0], b[2]))
+        return hi > lo
+    return False
+
+
+def judge(view: SheetView, nets: NamedNets, route: Route) -> Judgement:
+    """What the route rules find of ``route`` on the sheet ``view`` and ``nets`` show.
+
+    The rules that block are all made, so a refusal names everything wrong with
+    the route at once, in the order: a diagonal segment; a pin passed over; a
+    wire run along, an end's leg along its own wire, and other wiring touched.
+    Two things are not judged here. A route across a part is the sheet rule
+    ``wire_through_symbol``'s, read off the sheet once the route is drawn. And
+    how long a route is, is the caller's to weigh: the caller gave its points,
+    and no length is a fault.
+    """
+    said = Judgement()
+    wires = list(view.wires)
+    segments = list(route.segments)
+    ends = set(route.ends)
+    # The nets the route joins: what is on each of its ends before it is drawn.
+    end_nets = nets.at(route.ends[0]) | nets.at(route.ends[1])
+    pin_coords = {pin.point for pin in nets.pins}
+
+    for sx1, sy1, sx2, sy2 in segments:
+        if sx1 != sx2 and sy1 != sy2:
+            said.refusals.append(
+                Finding(
+                    "route_diagonal",
+                    f"Diagonal wire ({sx1},{sy1})->({sx2},{sy2}): not orthogonal",
+                    points=((sx1, sy1), (sx2, sy2)),
+                )
+            )
+
+    # A pin the route passes is on its net already when it is on the net of
+    # either end, as at a T-junction onto a power rail: a junction, as a wire's
+    # end or a label there is. The exemption is by the exact coordinate of an
+    # end, NOT by whole part: the OTHER pin of an end's part still lies on the
+    # route and must be refused, or a waypoint landing on it shorts the part
+    # unremarked.
+    for pin in nets.pins:
+        (px, py), name = pin.point, pin.name
+        if pin.point in ends:
+            continue
+        # A pin at the shared corner of two consecutive segments is on
+        # both, so the route is tested once per pin.
+        if not wires_through(pin.point, segments):
+            continue
+        pin_label = f"{pin.reference}.{name}"
+        if nets.of_pin(pin) in end_nets:
+            said.junctions.append({"x": px, "y": py, "via": "pin", "pin": pin_label})
+            continue
+        said.refusals.append(
+            Finding(
+                "route_through_pin",
+                f"Wire passes through {pin_label} at ({px},{py}): "
+                "will create unintended connection",
+                refs=(pin.reference,),
+                points=((px, py),),
+                facts={"pin": name},
+            )
+        )
+
+    _wiring_met(said, wires, segments, ends, route, nets, end_nets, pin_coords)
+    return said
+
+
+def _wiring_met(
+    said: Judgement,
+    wires: list[Wire],
+    segments: list[Wire],
+    ends: set[Point],
+    route: Route,
+    nets: NamedNets,
+    end_nets: frozenset[int],
+    pin_coords: Container[Point],
+) -> None:
+    """The three rules about existing wiring the route meets, in their order.
+
+    ``flagged`` is the wires that have already refused the route; a later rule
+    says nothing more of one.
+    """
+    # Running along an existing wire is refused unless that wire already ends
+    # at one of the route's ends (an intended T-junction). A plain crossing,
+    # where neither wire ends, joins nothing (LTspice leaves it apart), and the
+    # finished sheet says it (the unjoined_crossing sheet rule). One with a
+    # label on the point is not plain, since a label there joins both wires
+    # (the label_at_crossing recording), and is left to the contact rule below.
+    flagged: set[int] = set()
+    for sx1, sy1, sx2, sy2 in segments:
+        for ext_index, (ex1, ey1, ex2, ey2) in enumerate(wires):
+            ext_endpoints = {(ex1, ey1), (ex2, ey2)}
+            if ext_endpoints & ends:
+                continue
+            if sx1 == sx2 and ex1 == ex2 and sx1 == ex1:
+                new_min, new_max = min(sy1, sy2), max(sy1, sy2)
+                ext_min, ext_max = min(ey1, ey2), max(ey1, ey2)
+                if new_min < ext_max and new_max > ext_min:
+                    overlap_y = max(new_min, ext_min)
+                    if (sx1, overlap_y) not in ends:
+                        flagged.add(ext_index)
+                        low, high = max(new_min, ext_min), min(new_max, ext_max)
+                        said.refusals.append(
+                            Finding(
+                                "route_over_wire",
+                                f"Wire overlap at x={sx1} between y={low} "
+                                f"and y={high}: will create unintended junction",
+                                points=((sx1, low), (sx1, high)),
+                            )
+                        )
+                        break
+            elif sy1 == sy2 and ey1 == ey2 and sy1 == ey1:
+                new_min, new_max = min(sx1, sx2), max(sx1, sx2)
+                ext_min, ext_max = min(ex1, ex2), max(ex1, ex2)
+                if new_min < ext_max and new_max > ext_min:
+                    overlap_x = max(new_min, ext_min)
+                    if (overlap_x, sy1) not in ends:
+                        flagged.add(ext_index)
+                        low, high = max(new_min, ext_min), min(new_max, ext_max)
+                        said.refusals.append(
+                            Finding(
+                                "route_over_wire",
+                                f"Wire overlap at y={sy1} between x={low} "
+                                f"and x={high}: will create unintended junction",
+                                points=((low, sy1), (high, sy1)),
+                            )
+                        )
+                        break
+
+    # An end on a wire's interior is a T-junction onto that wire. Its leg must
+    # leave the wire: one running along it overlaps the wire it joins, which
+    # the rule above exempts because it starts at an end.
+    for name, by_coordinate, coord, leg in (
+        (route.end_names[0], route.ends_by_coordinate[0], route.ends[0], segments[0]),
+        (route.end_names[1], route.ends_by_coordinate[1], route.ends[1], segments[-1]),
+    ):
+        if not by_coordinate or coord in pin_coords:
+            continue
+        for ext_index, wire in enumerate(wires):
+            if ext_index in flagged or not point_on_segment(coord, wire[:2], wire[2:]):
+                continue
+            if collinear_overlap(leg, wire):
+                flagged.add(ext_index)
+                said.refusals.append(
+                    Finding(
+                        "route_along_its_end",
+                        f"Wire overlap: the leg from {name} runs along "
+                        f"the wire {segment_text(wire)} it ends on; leave that wire at a "
+                        "right angle",
+                        points=(coord, wire[:2], wire[2:]),
+                    )
+                )
+            elif coord not in {wire[:2], wire[2:]}:
+                # The leg's end lands mid-way along the wire: a T.
+                said.junctions.append(
+                    {"x": coord[0], "y": coord[1], "via": "tee", "wire": segment_json(wire)}
+                )
+
+    # Contact. LTspice joins a wire wherever another wire's end, a pin or a
+    # label touches it (see lib/connectivity.py), so a waypoint on existing
+    # wiring, or a route passing through an existing wire's end or a label,
+    # joins the route there as an end would. Onto the nets the route already
+    # joins that is a redundant junction, reported; onto any other net it would
+    # merge a net nobody named, so it is refused, pointing at the coordinate end
+    # that makes the same T on purpose. Pins are the pin rule's, and a wire that
+    # has already refused the route is not reported twice.
+    vertices = [v for v in route.points[1:-1] if v not in ends and v not in pin_coords]
+    # (point, nets it touches) -> (kind, the wire touched, or None for a label).
+    # One entry per point and nets, the first found, in the order found.
+    contacts: dict[tuple[Point, frozenset[int]], tuple[str, Wire | None]] = {}
+    for ext_index, wire in enumerate(wires):
+        if ext_index in flagged:
+            continue
+        for v in vertices:
+            if point_on_segment(v, wire[:2], wire[2:]):
+                contacts.setdefault((v, nets.along(v, (wire[:2], wire[2:]))), ("waypoint", wire))
+        for end in (wire[:2], wire[2:]):
+            if end in ends or end in vertices or end in pin_coords:
+                continue
+            if wires_through(end, segments):
+                touched = nets.along(end, (wire[:2], wire[2:]))
+                contacts.setdefault((end, touched), ("wire_end", wire))
+    texts_at: dict[Point, set[str]] = {}
+    nets_at: dict[Point, set[int]] = {}
+    for label in nets.labels:
+        texts_at.setdefault(label.point, set()).add(label.text)
+        nets_at.setdefault(label.point, set()).add(nets.of_label(label))
+    for coord in sorted(texts_at):
+        if coord in ends or coord in pin_coords or not wires_through(coord, segments):
+            continue
+        # A label joins whatever passes through its point, on a wire or off
+        # one. On a wire that has already refused the route it is not said twice.
+        under = [
+            index
+            for index, wire in enumerate(wires)
+            if point_on_segment(coord, wire[:2], wire[2:])
+        ]
+        if not under or any(index not in flagged for index in under):
+            contacts.setdefault((coord, frozenset(nets_at[coord])), ("label", None))
+
+    def describe_net(net: int) -> str:
+        labels = sorted(nets.texts(net))
+        if labels:
+            return "net " + ", ".join(f"'{t}'" for t in labels)
+        pins = sorted(f"{pin.reference}.{pin.name}" for pin in nets.pins_on(net))
+        if pins:
+            more = " and others" if len(pins) > 3 else ""
+            return "the net of " + ", ".join(pins[:3]) + more
+        return "a wire no pin or label is on"
+
+    for ((cx, cy), touched), (via, wire) in contacts.items():
+        entry: dict[str, object] = {"x": cx, "y": cy, "via": via}
+        if wire is None:
+            texts = sorted(texts_at[(cx, cy)])
+            what = "the net label " + ", ".join(f"'{t}'" for t in texts) + f" at ({cx},{cy})"
+            entry["label"] = texts[0]
+        else:
+            entry["wire"] = segment_json(wire)
+            what = (
+                f"the wire {segment_text(wire)} at waypoint ({cx},{cy})"
+                if via == "waypoint"
+                else f"the end of the wire {segment_text(wire)} at ({cx},{cy})"
+            )
+        if touched and touched <= end_nets:
+            said.junctions.append(entry)
+            continue
+        others = sorted(touched - end_nets)
+        elsewhere = (
+            " and ".join(describe_net(net) for net in others)
+            if others
+            else "a wire no pin or label is on"
+        )
+        remedy = (
+            f"To join it on purpose, end a route there with "
+            f'{{"x": {cx}, "y": {cy}}} as from_pin or to_pin; otherwise move the '
+            "waypoint off it."
+            if via == "waypoint"
+            else "Reroute around it."
+        )
+        said.refusals.append(
+            Finding(
+                "route_touches_net",
+                f"Route touches {what}, on {elsewhere}: LTspice joins "
+                f"wiring wherever it touches, so this would merge that net. {remedy}",
+                points=((cx, cy),),
+                facts={"via": via},
+            )
+        )

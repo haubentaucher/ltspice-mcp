@@ -1,0 +1,741 @@
+"""Edge-case tests that probe pure functions for real bugs.
+
+Each test asserts the *correct* behavior. Tests in this file were written
+specifically to find logic bugs by exercising boundary conditions, malformed
+input, and edge cases that the happy-path tests don't cover.
+"""
+
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+
+from ltspice_mcp.errors import ResultError
+from ltspice_mcp.lib.format import parse_plain_value, parse_spice_value
+from ltspice_mcp.lib.log_parser import extract_log_diagnostics
+from ltspice_mcp.lib.raw_parser import (
+    extract_operating_point,
+    query_point_value,
+)
+from ltspice_mcp.lib.sweep_utils import generate_sweep_range
+from ltspice_mcp.lib.symbol_geometry import compute_placed_geometry, parse_asy_file
+from tests.conftest import make_raw_mock
+
+# ---------------------------------------------------------------------------
+# generate_sweep_range crashes on log scale with step=1
+# ---------------------------------------------------------------------------
+
+
+class TestSweepLogStepEdgeCases:
+    """log scale uses log(stop/start) / log(step), so step=1 → div-by-zero."""
+
+    def test_log_step_one_raises_clean_error(self):
+        # step=1 means "multiply by 1 each time" which is degenerate.
+        # Should raise our own ValueError, not numpy/Python's ZeroDivisionError.
+        with pytest.raises(ValueError, match="degenerate"):
+            generate_sweep_range(1, 100, step=1.0, points=None, scale="log")
+
+    def test_log_step_zero_raises(self):
+        with pytest.raises(ValueError, match="positive"):
+            generate_sweep_range(1, 100, step=0.0, points=None, scale="log")
+
+    def test_log_step_negative_raises(self):
+        with pytest.raises(ValueError, match="positive"):
+            generate_sweep_range(1, 100, step=-2.0, points=None, scale="log")
+
+
+# ---------------------------------------------------------------------------
+# generate_sweep_range with points<2 silently produces useless output
+# ---------------------------------------------------------------------------
+
+
+class TestSweepPointsEdgeCases:
+    def test_points_zero_raises(self):
+        # points=0 currently returns [] silently. Should raise.
+        with pytest.raises(ValueError, match="points"):
+            generate_sweep_range(1, 10, step=None, points=0, scale="linear")
+
+    def test_points_negative_raises_value_error(self):
+        # Currently propagates numpy's error message; should be a clean ValueError.
+        with pytest.raises(ValueError, match="points"):
+            generate_sweep_range(1, 10, step=None, points=-5, scale="linear")
+
+
+# ---------------------------------------------------------------------------
+# parse_spice_value is case-sensitive but SPICE convention is not
+# ---------------------------------------------------------------------------
+
+
+class TestParseSpiceMicroSign:
+    """LTspice's netlist exporter spells micro as the µ sign (U+00B5), and a
+    person may type the Greek mu (U+03BC); both are the ``u`` suffix. A value
+    parser that refused them left every exported current source (``20µ``)
+    without a nominal a Monte Carlo rule could perturb."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"), [("20µ", 20e-6), ("20μ", 20e-6), ("4.7µF", 4.7e-6)]
+    )
+    def test_micro_sign_is_the_u_suffix(self, text: str, expected: float):
+        assert parse_spice_value(text) == pytest.approx(expected)
+
+
+class TestAValueOrAName:
+    """LTspice reads digits after a suffix as a fraction, so to it ``1N4148``
+    is a number. A caller telling a value from a name must not read it so:
+    diode and transistor names are written exactly that way."""
+
+    @pytest.mark.parametrize("name", ["1N4148", "2N2222", "2N3904A", "1k5", "4R7", "2Hz"])
+    def test_a_name_or_an_ltspice_only_spelling_is_not_a_plain_value(self, name: str):
+        with pytest.raises(ValueError, match="Cannot read"):
+            parse_plain_value(name)
+        parse_spice_value(name)  # LTspice reads each one as a number
+
+    @pytest.mark.parametrize(
+        ("text", "expected"), [("1k", 1e3), ("4.7uF", 4.7e-6), ("10MegHz", 1e7), ("2.5", 2.5)]
+    )
+    def test_a_plain_value_reads_as_every_spice_reads_it(self, text: str, expected: float):
+        assert parse_plain_value(text) == pytest.approx(expected)
+        assert parse_spice_value(text) == pytest.approx(expected)
+
+    def test_a_value_that_runs_is_read_as_ltspice_runs_it(self):
+        """The comparison and the Monte Carlo nominal read the value a card
+        runs with, which is LTspice's reading; a model name reaches the
+        comparison as the card's model, never as its value. What does not
+        start with a number is compared as text."""
+        from ltspice_mcp.lib.montecarlo import parse_value
+        from ltspice_mcp.lib.netlist_graph import values_equal
+
+        assert values_equal("4R7", "4.7", 1e-6)
+        assert values_equal("1k", "1000", 1e-6)
+        assert not values_equal("1k5", "1k", 1e-6)
+        assert values_equal("SCHMITT", "schmitt", 1e-6)
+        assert not values_equal("PULSE(0 1)", "PULSE(0 2)", 1e-6)
+        assert parse_value("4R7") == pytest.approx(4.7)
+        assert parse_value("4.7u") == pytest.approx(4.7e-6)
+        assert parse_value("{rd}") is None
+
+    def test_an_infinite_value_equals_only_itself(self):
+        """The comparison asks ``format.same_value``, whose tolerance is a
+        share of the larger magnitude: of an infinity, that share is infinite,
+        and every finite value used to fall inside it. Neither build reads
+        ``inf`` or ``nan`` as a number (the value-number grid in the recorded
+        inputs), so each is compared as text: equal to its own spelling and
+        to no number."""
+        from ltspice_mcp.lib.netlist_graph import values_equal
+
+        assert values_equal("inf", "inf", 1e-6)
+        assert not values_equal("inf", "1k", 1e-6)
+        assert not values_equal("-inf", "inf", 1e-6)
+        assert values_equal("nan", "nan", 1e-6)
+        assert not values_equal("nan", "0", 1e-6)
+
+
+class TestParseSpiceCaseSensitivity:
+    """SPICE/LTspice scale suffixes are case-insensitive."""
+
+    def test_uppercase_K(self):
+        assert parse_spice_value("1K") == 1000.0
+
+    def test_uppercase_MEG(self):
+        assert parse_spice_value("1MEG") == 1e6
+
+    def test_lowercase_meg(self):
+        assert parse_spice_value("1meg") == 1e6
+
+    def test_mixed_case_meg(self):
+        assert parse_spice_value("1mEg") == 1e6
+
+    def test_uppercase_G(self):
+        # 'G' already in table; verify it works
+        assert parse_spice_value("1G") == 1e9
+
+    def test_uppercase_T(self):
+        assert parse_spice_value("1T") == 1e12
+
+
+# ---------------------------------------------------------------------------
+# extract_log_diagnostics substring false positives
+# ---------------------------------------------------------------------------
+
+
+class TestQueryPointValueEmpty:
+    def test_empty_axis_raises(self):
+        raw = MagicMock()
+        raw.get_axis.return_value = np.array([])
+        raw.get_wave = lambda name, step=0: np.array([])
+        with pytest.raises((ResultError, ValueError)):
+            query_point_value(raw, "V(out)", target_x=1.0)
+
+
+class TestExtractOperatingPointEmpty:
+    def test_empty_wave_skipped(self):
+        # A trace with no data points should be silently skipped
+        raw = MagicMock()
+        raw.get_trace_names.return_value = ["V(out)", "I(R1)"]
+        raw.get_trace.return_value.whattype = None
+        waves = {"V(out)": np.array([]), "I(R1)": np.array([0.001])}
+        raw.get_wave = lambda name, step=0: waves[name]
+        result = extract_operating_point(raw)
+        # V(out) is skipped (no data); I(R1) is included
+        assert "V(out)" not in result["voltages"]
+        assert result["currents"]["I(R1)"] == 0.001
+
+
+class TestLogDiagnosticsFalsePositives:
+    """The bare-phrase check uses substring matching, causing false positives."""
+
+    def _check(self, text: str):
+        with tempfile.NamedTemporaryFile(suffix=".log", mode="w", delete=False) as t:
+            t.write(text + "\n")
+            return extract_log_diagnostics(Path(t.name))
+
+    def test_singular_matrix_substring_not_flagged(self):
+        # "the singular matrix decomposition succeeded" should NOT be an error.
+        result = self._check("the singular matrix decomposition succeeded")
+        assert result["errors"] == []
+
+    def test_time_step_substring_not_flagged(self):
+        result = self._check("time step too small for the user but ok for sim")
+        assert result["errors"] == []
+
+    def test_no_convergence_substring_not_flagged(self):
+        result = self._check("previous run had no convergence issues")
+        assert result["errors"] == []
+
+
+# ---------------------------------------------------------------------------
+# filter_runs_by_params silently matches NaN run values
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# compute_placed_geometry assumes symbol bbox starts at (0,0),
+# producing a bounding box that doesn't enclose pins on centered symbols.
+# ---------------------------------------------------------------------------
+
+
+class TestSymbolGeometryBboxContainsPins:
+    """A correctly-computed placed bbox must contain every placed pin."""
+
+    @pytest.fixture
+    def nmos_sym(self):
+        # Use the real fixture symbol — pins span (-48, -96) to (0, 96).
+        return parse_asy_file(Path(__file__).parent / "fixtures" / "symbols" / "nmos.asy")
+
+    @pytest.mark.parametrize(
+        "rotation",
+        ["R0", "R90", "R180", "R270", "M0", "M90", "M180", "M270"],
+    )
+    def test_bbox_contains_pins(self, nmos_sym, rotation: str):
+        geo = compute_placed_geometry(nmos_sym, origin_x=500, origin_y=500, rotation=rotation)
+        bbox = geo["bounding_box"]
+        for pin in geo["pins"]:
+            assert bbox["x"] <= pin["x"] <= bbox["x"] + bbox["width"], (
+                f"{rotation}: pin {pin['name']} x={pin['x']} outside bbox {bbox}"
+            )
+            assert bbox["y"] <= pin["y"] <= bbox["y"] + bbox["height"], (
+                f"{rotation}: pin {pin['name']} y={pin['y']} outside bbox {bbox}"
+            )
+
+    def test_pin_directions_correct_for_nmos(self, nmos_sym):
+        # The .asy file declares D=TOP, G=LEFT, S=BOTTOM. With the bbox bug,
+        # pin S was misclassified as 'left' because the bbox center was wrong.
+        geo = compute_placed_geometry(nmos_sym, origin_x=0, origin_y=0, rotation="R0")
+        dirs = {p["name"]: p["dir"] for p in geo["pins"]}
+        assert dirs["D"] == "up"
+        assert dirs["G"] == "left"
+        assert dirs["S"] == "down"
+
+
+# ---------------------------------------------------------------------------
+# get_progress_snapshot can produce negative ETA / negative elapsed
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Stability margin detection on phase wrap and 3-pole unstable loop
+# (Margins moved out of compute_ac_bandwidth_metrics — they live in
+# compute_stability_metrics, which is the right home for loop-gain analysis.)
+# ---------------------------------------------------------------------------
+
+
+class TestStabilityPhaseWrap:
+    def test_phase_wrap_does_not_hide_180_crossing(self):
+        from ltspice_mcp.lib.ac_analysis import compute_stability_metrics, prepare_ac_arrays
+
+        # Construct a small frequency response whose phase crosses -180°.
+        # Without np.unwrap, np.angle wraps -181° to +179° and the
+        # gain-margin detection misses the crossing entirely.
+        freqs = np.array([1.0, 10.0, 100.0, 1000.0, 10000.0])
+        mag_lin = np.array([10**0.5, 10**0.25, 1.0, 10 ** (-0.25), 10 ** (-0.5)])
+        phase_rad = np.deg2rad(np.array([-90, -150, -179, -181, -210]))
+        wave = mag_lin * np.exp(1j * phase_rad)
+
+        f, H = prepare_ac_arrays(freqs, wave)
+        result = compute_stability_metrics(f, H)
+        assert result["gain_margins"]
+        assert result["gain_margin_worst_db"] is not None
+
+    def test_3pole_unstable_system(self):
+        from ltspice_mcp.lib.ac_analysis import compute_stability_metrics, prepare_ac_arrays
+
+        freqs = np.logspace(-1, 6, 500)
+        omega = 2 * np.pi * freqs
+        # 3-pole loop: should be unstable, phase margin negative
+        H = 1e6 / ((1 + 1j * omega / 1) * (1 + 1j * omega / 100) * (1 + 1j * omega / 1000))
+        f, Hp = prepare_ac_arrays(freqs, H)
+        result = compute_stability_metrics(f, Hp)
+        # An unstable 3-pole loop must report a negative phase margin
+        assert result["phase_margins"]
+        assert result["phase_margin_worst_deg"] is not None
+        assert result["phase_margin_worst_deg"] < 0
+
+
+class TestAcBandwidthMetrics:
+    """compute_ac_bandwidth_metrics now reports only -3 dB and unity-gain freq;
+    margins live in compute_stability_metrics."""
+
+    def test_returns_only_bandwidth_and_unity_gain(self):
+        from ltspice_mcp.lib.raw_parser import compute_ac_bandwidth_metrics
+
+        freqs = np.logspace(0, 5, 200)
+        omega = 2 * np.pi * freqs
+        # Simple single-pole LPF at 1 kHz
+        H = 1.0 / (1 + 1j * omega / (2 * np.pi * 1000))
+        raw = MagicMock()
+        raw.get_axis.return_value = freqs
+        raw.get_wave = lambda name, step=0: H
+        result = compute_ac_bandwidth_metrics(raw, "V(out)")
+        assert set(result.keys()) == {"bandwidth_3db", "unity_gain_freq"}
+        assert result["bandwidth_3db"] is not None
+        # -3 dB point should be near 1 kHz
+        assert 900 < result["bandwidth_3db"] < 1100
+
+
+# ---------------------------------------------------------------------------
+# library_parser nested .SUBCKT, no-space paren, PARAMS: keyword
+# ---------------------------------------------------------------------------
+# (Tested in test_library_parser.py — see TestParseLibraryFile.)
+
+
+# ---------------------------------------------------------------------------
+# handle_wire_pins silently produces zero-wire connections for self-loops
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+class TestWirePinsZeroLength:
+    async def test_self_loop_rejected(self, asc_state, asc_file):
+        # Wiring a pin to itself would emit a zero-length wire, which LTspice
+        # renders as an invisible artifact rather than a connection. The op
+        # fails with the coordinate named instead of writing one.
+        from ltspice_mcp.tools.schematic_edit import EditSchematicInput, handle_edit_schematic
+
+        result = await handle_edit_schematic(
+            EditSchematicInput.model_validate(
+                {
+                    "path": asc_file.name,
+                    "expected_sha256": hashlib.sha256(asc_file.read_bytes()).hexdigest(),
+                    "dry_run": True,
+                    "ops": [{"op": "wire_pins", "from_pin": "R1.1", "to_pin": "R1.1"}],
+                }
+            ),
+            asc_state,
+        )
+        data = result.structured_content
+        assert data is not None
+        assert len(data["failures"]) == 1
+        assert "same coordinate" in data["failures"][0]["error"]
+
+
+# ---------------------------------------------------------------------------
+# Linear sweep with mismatched step direction silently returns []
+# ---------------------------------------------------------------------------
+
+
+class TestSweepDirectionMismatch:
+    def test_descending_range_with_positive_step_raises(self):
+        with pytest.raises(ValueError, match="direction"):
+            generate_sweep_range(10, 1, step=+1, points=None, scale="linear")
+
+    def test_ascending_range_with_negative_step_raises(self):
+        with pytest.raises(ValueError, match="direction"):
+            generate_sweep_range(1, 10, step=-1, points=None, scale="linear")
+
+    def test_log_ascending_with_shrinking_step_raises(self):
+        # Ascending range (1 → 100) with step < 1 produces log(100)/log(0.1) = -2,
+        # which yields n = -1 and crashes np.geomspace with "Number of samples,
+        # -1, must be non-negative." Should raise a clean direction-mismatch error.
+        with pytest.raises(ValueError, match="direction"):
+            generate_sweep_range(1, 100, step=0.1, points=None, scale="log")
+
+    def test_log_descending_with_growing_step_raises(self):
+        # Symmetric: descending range (100 → 1) with step > 1 also yields n = -1.
+        with pytest.raises(ValueError, match="direction"):
+            generate_sweep_range(100, 1, step=10.0, points=None, scale="log")
+
+    def test_log_descending_with_shrinking_step_works(self):
+        # Sanity: descending log sweep with step < 1 is the legitimate use.
+        result = generate_sweep_range(100, 1, step=0.1, points=None, scale="log")
+        assert result == pytest.approx([100.0, 10.0, 1.0])
+
+
+# ---------------------------------------------------------------------------
+# parse_spice_value rejected SPICE values with trailing unit
+# annotations (1ms, 10us, 1uF, 100pF, 1mV, 10mA), even though the suffix
+# itself was valid. SPICE tradition treats trailing letters after the
+# scale suffix as ignorable unit annotations.
+# ---------------------------------------------------------------------------
+
+
+class TestParseSpiceTrailingUnits:
+    """Trailing unit letters after a valid suffix must be ignored."""
+
+    def test_milliseconds(self):
+        assert parse_spice_value("1ms") == pytest.approx(1e-3)
+
+    def test_microseconds(self):
+        assert parse_spice_value("10us") == pytest.approx(10e-6)
+
+    def test_nanoseconds(self):
+        assert parse_spice_value("5ns") == pytest.approx(5e-9)
+
+    def test_picoseconds(self):
+        assert parse_spice_value("100ps") == pytest.approx(100e-12)
+
+    def test_microfarads(self):
+        assert parse_spice_value("1uF") == pytest.approx(1e-6)
+
+    def test_picofarads(self):
+        assert parse_spice_value("10pF") == pytest.approx(10e-12)
+
+    def test_millihenries(self):
+        assert parse_spice_value("1mH") == pytest.approx(1e-3)
+
+    def test_megahertz(self):
+        # 'MegHz' — suffix 'Meg' must match before the case-insensitive 'hz'
+        # tail is considered an annotation. Must not collapse to milli.
+        assert parse_spice_value("10MegHz") == pytest.approx(10e6)
+
+    def test_millivolts(self):
+        assert parse_spice_value("1mV") == pytest.approx(1e-3)
+
+    def test_milliamps(self):
+        assert parse_spice_value("10mA") == pytest.approx(10e-3)
+
+    def test_kilohms(self):
+        assert parse_spice_value("1kohm") == pytest.approx(1e3)
+
+    def test_a_unit_with_no_suffix_is_skipped_as_ltspice_skips_it(self):
+        # Recorded: LTspice reads '1Hz' as 1 (tests/test_recorded_ltspice_decks.py).
+        assert parse_spice_value("1Hz") == 1.0
+
+    def test_pure_garbage_still_raises(self):
+        with pytest.raises(ValueError, match="Cannot parse"):
+            parse_spice_value("hello")
+
+    def test_digits_after_a_suffix_are_its_fraction(self):
+        # Recorded: LTspice reads '1k5' as 1500 and '4R7' as 4.7.
+        assert parse_spice_value("1k1") == pytest.approx(1100.0)
+        assert parse_spice_value("4R7") == pytest.approx(4.7)
+
+    def test_a_tail_that_is_no_letter_still_raises(self):
+        # LTspice 26 refuses '8%'; XVII reads 0.08. The server takes 26's answer.
+        with pytest.raises(ValueError, match="Cannot parse"):
+            parse_spice_value("8%")
+
+
+# ---------------------------------------------------------------------------
+# is_windows_native_path matches /mnt/cdrom (false positive)
+# ---------------------------------------------------------------------------
+
+
+class TestIsWindowsNativePath:
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="a /mnt path is a WSL mount; on Windows it is a rooted path on the current drive",
+    )
+    def test_drive_letter_match(self):
+        from ltspice_mcp.lib.wsl import is_windows_native_path
+
+        assert is_windows_native_path(Path("/mnt/c/Users/foo")) is True
+
+    def test_cdrom_not_drive(self):
+        from ltspice_mcp.lib.wsl import is_windows_native_path
+
+        # /mnt/cdrom is not a Windows drive letter — must NOT match
+        assert is_windows_native_path(Path("/mnt/cdrom/foo")) is False
+
+    def test_extdata_not_drive(self):
+        from ltspice_mcp.lib.wsl import is_windows_native_path
+
+        assert is_windows_native_path(Path("/mnt/extdata/x")) is False
+
+    def test_mnt_alone_not_drive(self):
+        from ltspice_mcp.lib.wsl import is_windows_native_path
+
+        assert is_windows_native_path(Path("/mnt")) is False
+
+
+# ---------------------------------------------------------------------------
+# parse_measurements crashes on unparseable string values
+# ---------------------------------------------------------------------------
+
+
+class TestParseMeasurementsUnparseable:
+    def test_unparseable_string_becomes_none(self):
+        from ltspice_mcp.lib.log_parser import parse_measurements
+
+        class FakeReader:
+            def __init__(self, data):
+                self.dataset = data
+
+            def get_measure_names(self):
+                return list(self.dataset.keys())
+
+        reader = FakeReader({"fc": ["unparseable", 100.0]})
+        result = parse_measurements(Path("/tmp/x.log"), reader=reader)  # type: ignore[arg-type]
+        # Crashing was the bug; the unparseable value should become None.
+        assert result["measurements"]["fc"]["values"] == [None, 100.0]
+
+
+# ---------------------------------------------------------------------------
+# handle_check_job reports queued status as 'unexpected'
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# handle_set_component_value silently accepts contradictory inputs
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# config.py silently accepted bad TOML values (wrong type, negative,
+# out-of-range) and invalid log levels
+# ---------------------------------------------------------------------------
+
+
+class TestConfigTomlValidation:
+    def _load(self, tmp_path: Path, toml_content: str, monkeypatch):
+        from ltspice_mcp.config import ServerConfig
+
+        p = tmp_path / "c.toml"
+        p.write_text(toml_content)
+        monkeypatch.setenv("LTSPICE_MCP_CONFIG", str(p))
+        return ServerConfig.load()
+
+    def test_string_timeout_rejected(self, tmp_path, monkeypatch):
+        cfg = self._load(
+            tmp_path,
+            '[simulation]\ntimeout = "not a number"\n',
+            monkeypatch,
+        )
+        # Should fall back to the default, not store a string
+        assert cfg.default_timeout == 300.0
+
+    def test_negative_timeout_rejected(self, tmp_path, monkeypatch):
+        cfg = self._load(tmp_path, "[simulation]\ntimeout = -5\n", monkeypatch)
+        assert cfg.default_timeout == 300.0
+
+    def test_huge_timeout_rejected(self, tmp_path, monkeypatch):
+        cfg = self._load(tmp_path, "[simulation]\ntimeout = 999999999\n", monkeypatch)
+        assert cfg.default_timeout == 300.0
+
+    def test_zero_max_parallel_rejected(self, tmp_path, monkeypatch):
+        from ltspice_mcp.config import ServerConfig
+
+        cfg = self._load(tmp_path, "[simulation]\nmax_parallel = 0\n", monkeypatch)
+        # Invalid value rejected -> the (core-aware) default applies.
+        assert cfg.max_parallel_sims == ServerConfig().max_parallel_sims
+
+    def test_negative_max_parallel_rejected(self, tmp_path, monkeypatch):
+        from ltspice_mcp.config import ServerConfig
+
+        cfg = self._load(tmp_path, "[simulation]\nmax_parallel = -1\n", monkeypatch)
+        assert cfg.max_parallel_sims == ServerConfig().max_parallel_sims
+
+    def test_invalid_log_level_rejected(self, tmp_path, monkeypatch):
+        from ltspice_mcp.config import ServerConfig
+
+        cfg = self._load(tmp_path, '[logging]\nlevel = "SUPERDEBUG"\n', monkeypatch)
+        assert cfg.log_level == ServerConfig().log_level
+
+    def test_lowercase_log_level_normalized(self, tmp_path, monkeypatch):
+        cfg = self._load(tmp_path, '[logging]\nlevel = "debug"\n', monkeypatch)
+        assert cfg.log_level == "DEBUG"
+
+
+# ---------------------------------------------------------------------------
+# _resolve_result_file accepted empty-string paths as valid
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# get_batch_signal_data accepted negative offset / zero limit
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# handle_add_component corrupted the .asc file when given a
+# nonexistent symbol name, making the file unopenable afterwards
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Round 5: edit_directive empty patterns, queued
+# status, AC/DC substring false-positives, list_components metacharacters.
+# ---------------------------------------------------------------------------
+
+
+class TestSimulatorSelectionCaseInsensitive:
+    def test_uppercase_preference(self):
+        from ltspice_mcp.config import ServerConfig
+        from ltspice_mcp.lib.simulator import select_default_simulator
+
+        class LT:
+            pass
+
+        cfg = ServerConfig(working_dir=Path("/tmp"), allowed_paths=[Path("/tmp")])
+        cfg.simulator = "LTSPICE"
+        assert select_default_simulator({"ltspice": LT}, cfg) is LT
+
+    def test_whitespace_preference(self):
+        from ltspice_mcp.config import ServerConfig
+        from ltspice_mcp.lib.simulator import select_default_simulator
+
+        class NG:
+            pass
+
+        cfg = ServerConfig(working_dir=Path("/tmp"), allowed_paths=[Path("/tmp")])
+        cfg.simulator = "  ngspice  "
+        assert select_default_simulator({"ngspice": NG}, cfg) is NG
+
+
+class TestBuildSimulationSummaryRange:
+    def test_dc_not_misclassified_as_ac(self):
+        from ltspice_mcp.lib.raw_parser import build_simulation_summary
+
+        sweep = np.array([0.0, 1.0, 2.0])
+        raw = make_raw_mock(
+            ["V(in)", "V(out)"], sweep, {"V(out)": sweep}, "DC transfer characteristic"
+        )
+        r = build_simulation_summary(raw, None)
+        # Previously "characteristic" contained the substring "AC" so DC
+        # ended up with freq_start/freq_end keys.
+        assert "sweep_start" in r["range"]
+        assert "freq_start" not in r["range"]
+
+
+class TestExtractOperatingPointCaseInsensitive:
+    def test_lowercase_trace_names(self):
+        from ltspice_mcp.lib.raw_parser import extract_operating_point
+
+        raw = MagicMock()
+        raw.get_trace_names.return_value = ["v(out)", "i(r1)"]
+        raw.get_trace.return_value.whattype = None
+        waves = {"v(out)": np.array([3.3]), "i(r1)": np.array([0.001])}
+        raw.get_wave = lambda n, step=0: waves[n]
+        r = extract_operating_point(raw)
+        # Previously lowercase V/I prefixes were silently dropped.
+        assert r["voltages"].get("v(out)") == 3.3
+        assert r["currents"].get("i(r1)") == 0.001
+
+
+@pytest.mark.asyncio
+class TestValueRecipeRejectsNaNInf:
+    """np.searchsorted treats NaN as greater than everything and returns the
+    last index, which looks like a valid answer and is not — so a non-finite
+    ``at`` is refused before the lookup rather than snapped to the sweep end.
+    Neither build reads ``inf`` or ``nan`` as a number, so the refusal is the
+    value parser's."""
+
+    @pytest.mark.parametrize("spelling", ["nan", "inf"])
+    async def test_non_finite_at_rejected(self, state_no_sim, work_dir, spelling):
+        from ltspice_mcp.errors import ResultError
+        from ltspice_mcp.lib.metrics import value
+        from ltspice_mcp.lib.recipes import ValueRecipe
+        from tests.conftest import stage_recorded_fixture
+        from tests.test_analysis_tools import _source
+
+        raw_file = stage_recorded_fixture(work_dir, "ltspice_tran_rc")
+
+        with pytest.raises(ResultError, match="Invalid 'at' value: Cannot parse"):
+            await value(
+                _source(state_no_sim, raw_file.name),
+                ValueRecipe(key="v", metric="value", expr="V(out)", at=spelling),
+                0,
+                state_no_sim,
+            )
+
+
+# ---------------------------------------------------------------------------
+# page() must floor limit — limit=0 produced a never-advancing next_cursor
+# ---------------------------------------------------------------------------
+
+
+class TestPageLimitFloor:
+    def test_the_page_floor_is_the_input_model_s_bound(self):
+        # Below one names no page and is refused at validation; above the cap
+        # is a larger page of the same listing, held to the cap by the handler
+        # (test_jobs_tool's list cap test pins that).
+        from pydantic import ValidationError
+
+        from ltspice_mcp.tools.jobs import JobsInput
+
+        with pytest.raises(ValidationError):
+            JobsInput.model_validate({"action": "list", "limit": 0})
+        JobsInput.model_validate({"action": "list", "limit": 999})
+
+
+# ---------------------------------------------------------------------------
+# Non-finite floats must be scrubbed to null WITH a warning, not silently
+# nulled by the JSON serializer
+# ---------------------------------------------------------------------------
+
+
+class TestSanitizePayloadNonFinite:
+    def test_nan_scrubbed_with_warning(self):
+        from ltspice_mcp.tools._base import sanitize_payload
+
+        out = sanitize_payload({"value": float("nan"), "unit": "V"})
+        assert out["value"] is None
+        assert any("Non-finite" in w and "value" in w for w in out["warnings"])
+
+    def test_inf_in_nested_list_scrubbed(self):
+        from ltspice_mcp.tools._base import sanitize_payload
+
+        out = sanitize_payload({"rows": [{"y": [1.0, float("inf"), 3.0]}]})
+        assert out["rows"][0]["y"] == [1.0, None, 3.0]
+        assert len(out["warnings"]) == 1
+
+    def test_finite_payload_returned_unchanged_same_object(self):
+        from ltspice_mcp.tools._base import sanitize_payload
+
+        data = {"value": 1.25, "rows": [1.0, 2.0], "name": "x"}
+        assert sanitize_payload(data) is data  # copy-on-write: no hit, no copy
+
+    def test_existing_warnings_preserved(self):
+        from ltspice_mcp.tools._base import sanitize_payload
+
+        out = sanitize_payload({"value": float("-inf"), "warnings": ["prior"]})
+        assert out["warnings"][0] == "prior" and len(out["warnings"]) == 2
+
+    def test_many_hits_capped_not_thousands_of_paths(self):
+        from ltspice_mcp.tools._base import sanitize_payload
+
+        out = sanitize_payload({"data": [float("nan")] * 500})
+        assert out["data"] == [None] * 500
+        (note,) = out["warnings"]
+        assert "and 490 more" in note
+
+    def test_format_response_applies_scrub(self):
+        from ltspice_mcp.tools._base import format_response
+
+        res = format_response({"value": float("nan")})
+        assert res.structured_content is not None
+        assert res.structured_content["value"] is None
+        assert "warnings" in res.structured_content

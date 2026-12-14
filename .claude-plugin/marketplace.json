@@ -1,0 +1,22 @@
+{
+  "name": "ltspice-mcp",
+  "owner": {
+    "name": "cognitohazard",
+    "url": "https://github.com/cognitohazard"
+  },
+  "metadata": {
+    "description": "MCP tools for LTspice/ngspice circuit simulation and LTspice .asc schematic editing in Claude Code. Structured results include per-device operating points (gm/gds/vth) by device name.",
+    "version": "0.8.0"
+  },
+  "plugins": [
+    {
+      "name": "ltspice-mcp",
+      "source": ".",
+      "version": "0.8.0",
+      "author": {
+        "name": "cognitohazard"
+      },
+      "description": "MCP tools for LTspice/ngspice circuit simulation and LTspice .asc schematic editing. Structured results include per-device operating points (gm/gds/vth) by device name, without parsing raw files. Requires uv and a simulator (LTspice or ngspice) on the host; the server is fetched from PyPI via uvx on first use."
+    }
+  ]
+}

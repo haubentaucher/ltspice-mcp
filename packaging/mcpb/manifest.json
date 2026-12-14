@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/anthropics/mcpb/main/schemas/mcpb-manifest-v0.4.schema.json",
+  "manifest_version": "0.4",
+  "name": "ltspice-mcp",
+  "version": "0.8.0",
+  "description": "LTspice/ngspice circuit simulation and LTspice .asc schematic editing for Claude Desktop. Supports sweeps and Monte Carlo in one request, structured measurements, per-device operating points (gm/gds/vth) by device name, and schematic geometry checks.",
+  "author": {
+    "name": "cognitohazard",
+    "url": "https://github.com/cognitohazard/ltspice-mcp"
+  },
+  "homepage": "https://github.com/cognitohazard/ltspice-mcp",
+  "license": "GPL-3.0-or-later",
+  "server": {
+    "type": "uv",
+    "entry_point": "server/run.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--directory", "${__dirname}", "server/run.py"],
+      "env": {
+        "LTSPICE_MCP_ALLOWED_PATHS": "${user_config.allowed_paths}",
+        "LTSPICE_MCP_SIMULATOR_EXE": "${user_config.simulator_exe}"
+      }
+    }
+  },
+  "user_config": {
+    "allowed_paths": {
+      "type": "directory",
+      "title": "Sandbox folder (optional)",
+      "description": "Leave blank for no sandbox. Pick a folder to keep the server's tools inside it: they then read and write only there, and a relative path is taken from it.",
+      "required": false,
+      "default": ""
+    },
+    "simulator_exe": {
+      "type": "file",
+      "title": "Simulator executable (optional)",
+      "description": "Path to LTspice or ngspice. Leave blank to auto-detect, which works on most Windows installs.",
+      "required": false,
+      "default": ""
+    }
+  },
+  "compatibility": {
+    "platforms": ["win32", "linux"]
+  }
+}
